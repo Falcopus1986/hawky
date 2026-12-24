@@ -50,14 +50,14 @@ jobs:
             xcodebuild -project ios/hawky.xcodeproj -scheme hawky -showdestinations \
               2>&1 | tee "$RUNNER_TEMP/hawky-destinations.log"
           }
-          destinations
+          destinations || true
           if ! grep 'name:Any iOS Device' "$RUNNER_TEMP/hawky-destinations.log" | grep -vq 'error:'; then
             sudo xcodebuild -runFirstLaunch -checkForNewerComponents
-            destinations
+            destinations || true
           fi
           if ! grep 'name:Any iOS Device' "$RUNNER_TEMP/hawky-destinations.log" | grep -vq 'error:'; then
             xcodebuild -downloadPlatform iOS
-            destinations
+            destinations || true
           fi
           grep 'name:Any iOS Device' "$RUNNER_TEMP/hawky-destinations.log" | grep -v 'error:'
 
