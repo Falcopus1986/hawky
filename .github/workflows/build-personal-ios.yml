@@ -18,9 +18,7 @@ concurrency:
 jobs:
   build:
     runs-on: macos-26-intel
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.1.1.app/Contents/Developer
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -32,7 +30,8 @@ jobs:
           set -euo pipefail
           sw_vers
           uname -m
-          test -d "$DEVELOPER_DIR"
+          xcode-select -p
+          sudo xcodebuild -runFirstLaunch
           xcodebuild -version
           xcodebuild -showsdks
 
@@ -43,6 +42,24 @@ jobs:
           xcodebuild -version
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen generate
+
+      - name: Check physical iOS device destination
+        run: |
+          set -euo pipefail
+          destinations() {
+            xcodebuild -project ios/hawky.xcodeproj -scheme hawky -showdestinations \
+              2>&1 | tee "$RUNNER_TEMP/hawky-destinations.log"
+          }
+          destinations || true
+          if ! grep 'name:Any iOS Device' "$RUNNER_TEMP/hawky-destinations.log" | grep -vq 'error:'; then
+            sudo xcodebuild -runFirstLaunch -checkForNewerComponents
+            destinations || true
+          fi
+          if ! grep 'name:Any iOS Device' "$RUNNER_TEMP/hawky-destinations.log" | grep -vq 'error:'; then
+            xcodebuild -downloadPlatform iOS
+            destinations || true
+          fi
+          grep 'name:Any iOS Device' "$RUNNER_TEMP/hawky-destinations.log" | grep -v 'error:'
 
       - name: Compile for physical iPhone (unsigned)
         run: |
@@ -82,6 +99,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Hawky-build-log
-          path: ${{ runner.temp }}/hawky-build.log
+          path: |
+            ${{ runner.temp }}/hawky-build.log
+            ${{ runner.temp }}/hawky-destinations.log
           if-no-files-found: ignore
           retention-days: 7
