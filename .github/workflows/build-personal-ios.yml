@@ -4,7 +4,6 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - personal-ios-build
       - main
     paths:
       - '.github/workflows/build-personal-ios.yml'
@@ -18,13 +17,24 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15-intel
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.1.1.app/Contents/Developer
     timeout-minutes: 40
     steps:
       - name: Check out source
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Check Xcode and runner
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          test -d "$DEVELOPER_DIR"
+          xcodebuild -version
+          xcodebuild -showsdks
 
       - name: Generate the Xcode project
         working-directory: ios
