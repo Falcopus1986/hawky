@@ -1,0 +1,77 @@
+name: Build personal iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - personal-ios-build
+      - main
+    paths:
+      - '.github/workflows/build-personal-ios.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-ios-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Generate the Xcode project
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+
+      - name: Compile for physical iPhone (unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild -project ios/hawky.xcodeproj \
+            -scheme hawky -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/hawky-derived" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+            META_APP_ID=0 CLIENT_TOKEN="" \
+            build 2>&1 | tee "$RUNNER_TEMP/hawky-build.log"
+
+      - name: Package and validate IPA
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/hawky-derived/Build/Products/Release-iphoneos/hawky.app"
+          test -d "$APP"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          mkdir -p "$RUNNER_TEMP/hawky-package/Payload" "$RUNNER_TEMP/hawky-output"
+          ditto "$APP" "$RUNNER_TEMP/hawky-package/Payload/hawky.app"
+          cd "$RUNNER_TEMP/hawky-package"
+          /usr/bin/zip -qry "$RUNNER_TEMP/hawky-output/Hawky-unsigned.ipa" Payload
+          unzip -tq "$RUNNER_TEMP/hawky-output/Hawky-unsigned.ipa"
+          shasum -a 256 "$RUNNER_TEMP/hawky-output/Hawky-unsigned.ipa"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hawky-unsigned-IPA
+          path: ${{ runner.temp }}/hawky-output/Hawky-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hawky-build-log
+          path: ${{ runner.temp }}/hawky-build.log
+          if-no-files-found: ignore
+          retention-days: 7
