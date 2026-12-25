@@ -1,0 +1,102 @@
+name: Build original Glasses Live IPA
+
+on:
+  push:
+    branches:
+      - glasses-live-build
+    paths:
+      - '.github/workflows/build-glasses-live.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: glasses-live-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 55
+    steps:
+      - name: Checkout pinned original source
+        uses: actions/checkout@v4
+        with:
+          repository: ytolba/glasses-live
+          ref: 73b7d93e84314f2c45615a4481ee19d91883d244
+          persist-credentials: false
+
+      - name: Prepare Xcode
+        run: |
+          set -euo pipefail
+          sudo xcodebuild -runFirstLaunch
+          xcodebuild -version
+          xcodebuild -showsdks
+          command -v xcodegen >/dev/null || brew install xcodegen
+
+      - name: Run upstream setup without changing application source
+        env:
+          BUNDLE_ID: com.glasseslive.preview
+        run: bash scripts/setup.sh
+
+      - name: Ensure physical iPhone SDK is installed
+        run: |
+          set -euo pipefail
+          destinations() {
+            xcodebuild -project GlassesLive.xcodeproj -scheme GlassesLive -showdestinations 2>&1 | tee "$RUNNER_TEMP/glasses-destinations.log"
+          }
+          destinations || true
+          if ! grep 'name:Any iOS Device' "$RUNNER_TEMP/glasses-destinations.log" | grep -vq 'error:'; then
+            sudo xcodebuild -runFirstLaunch -checkForNewerComponents
+            destinations || true
+          fi
+          if ! grep 'name:Any iOS Device' "$RUNNER_TEMP/glasses-destinations.log" | grep -vq 'error:'; then
+            xcodebuild -downloadPlatform iOS
+            destinations || true
+          fi
+          grep 'name:Any iOS Device' "$RUNNER_TEMP/glasses-destinations.log" | grep -v 'error:'
+
+      - name: Build original app for iPhone
+        run: |
+          set -euo pipefail
+          xcodebuild -project GlassesLive.xcodeproj -scheme GlassesLive \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/glasses-derived" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" META_APP_ID=0 CLIENT_TOKEN="" \
+            build 2>&1 | tee "$RUNNER_TEMP/glasses-build.log"
+          git diff --exit-code HEAD
+
+      - name: Package and validate unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/glasses-derived/Build/Products/Release-iphoneos/GlassesLive.app"
+          test -d "$APP"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :MWDAT:MetaAppID' "$APP/Info.plist"
+          mkdir -p "$RUNNER_TEMP/glasses-package/Payload" "$RUNNER_TEMP/glasses-output"
+          ditto "$APP" "$RUNNER_TEMP/glasses-package/Payload/GlassesLive.app"
+          cd "$RUNNER_TEMP/glasses-package"
+          /usr/bin/zip -qry "$RUNNER_TEMP/glasses-output/GlassesLive-unsigned.ipa" Payload
+          unzip -tq "$RUNNER_TEMP/glasses-output/GlassesLive-unsigned.ipa"
+          shasum -a 256 "$RUNNER_TEMP/glasses-output/GlassesLive-unsigned.ipa"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: GlassesLive-unsigned-IPA
+          path: ${{ runner.temp }}/glasses-output/GlassesLive-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: GlassesLive-build-log
+          path: |
+            ${{ runner.temp }}/glasses-build.log
+            ${{ runner.temp }}/glasses-destinations.log
+          if-no-files-found: ignore
+          retention-days: 7
