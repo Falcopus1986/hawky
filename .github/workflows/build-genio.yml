@@ -1,0 +1,99 @@
+name: Build original Genio IPA
+
+on:
+  push:
+    branches:
+      - genio-build
+    paths:
+      - '.github/workflows/build-genio.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: genio-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 55
+    steps:
+      - name: Checkout pinned original source
+        uses: actions/checkout@v4
+        with:
+          repository: DavideWasTaken/Genio
+          ref: c9df10ea564d7d489634c778732af2d6e6a46bf9
+          persist-credentials: false
+
+      - name: Prepare Xcode and generate project
+        run: |
+          set -euo pipefail
+          sudo xcodebuild -runFirstLaunch
+          xcodebuild -version
+          xcodebuild -showsdks
+          command -v xcodegen >/dev/null || brew install xcodegen
+          printf 'PRODUCT_BUNDLE_IDENTIFIER = com.genio.preview\nDEVELOPMENT_TEAM =\n' > Config/Local.xcconfig
+          xcodegen generate
+
+      - name: Ensure physical iPhone SDK is installed
+        run: |
+          set -euo pipefail
+          destinations() {
+            xcodebuild -project Genio.xcodeproj -scheme Genio -showdestinations 2>&1 | tee "$RUNNER_TEMP/genio-destinations.log"
+          }
+          destinations || true
+          if ! grep 'name:Any iOS Device' "$RUNNER_TEMP/genio-destinations.log" | grep -vq 'error:'; then
+            sudo xcodebuild -runFirstLaunch -checkForNewerComponents
+            destinations || true
+          fi
+          if ! grep 'name:Any iOS Device' "$RUNNER_TEMP/genio-destinations.log" | grep -vq 'error:'; then
+            xcodebuild -downloadPlatform iOS
+            destinations || true
+          fi
+          grep 'name:Any iOS Device' "$RUNNER_TEMP/genio-destinations.log" | grep -v 'error:'
+
+      - name: Build original Genio for iPhone
+        run: |
+          set -euo pipefail
+          xcodebuild -project Genio.xcodeproj -scheme Genio \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/genio-derived" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build 2>&1 | tee "$RUNNER_TEMP/genio-build.log"
+          git diff --exit-code HEAD
+
+      - name: Package and validate unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/genio-derived/Build/Products/Release-iphoneos/Genio.app"
+          test -d "$APP"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :MWDAT:MetaAppID' "$APP/Info.plist"
+          mkdir -p "$RUNNER_TEMP/genio-package/Payload" "$RUNNER_TEMP/genio-output"
+          ditto "$APP" "$RUNNER_TEMP/genio-package/Payload/Genio.app"
+          cd "$RUNNER_TEMP/genio-package"
+          /usr/bin/zip -qry "$RUNNER_TEMP/genio-output/Genio-unsigned.ipa" Payload
+          unzip -tq "$RUNNER_TEMP/genio-output/Genio-unsigned.ipa"
+          shasum -a 256 "$RUNNER_TEMP/genio-output/Genio-unsigned.ipa"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Genio-unsigned-IPA
+          path: ${{ runner.temp }}/genio-output/Genio-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Genio-build-log
+          path: |
+            ${{ runner.temp }}/genio-build.log
+            ${{ runner.temp }}/genio-destinations.log
+          if-no-files-found: ignore
+          retention-days: 7
