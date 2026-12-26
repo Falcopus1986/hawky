@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 40
     steps:
       - name: Checkout pinned original GlassHook
@@ -24,6 +24,8 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
+          uname -m
+          test "$(uname -m)" = arm64
           sudo xcodebuild -runFirstLaunch
           xcodebuild -version
           xcodebuild -showsdks
