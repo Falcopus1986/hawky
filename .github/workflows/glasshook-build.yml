@@ -1,0 +1,76 @@
+name: Build original GlassHook iOS IPA
+on:
+  push:
+    branches:
+      - glasshook-build
+    paths:
+      - '.github/workflows/glasshook-build.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - name: Checkout pinned original GlassHook
+        uses: actions/checkout@v4
+        with:
+          repository: glasshook/glasshook
+          ref: 33f4e1b498285d5f240106a7cfd79a2851bbc164
+          path: glasshook
+          persist-credentials: false
+      - name: Prepare Xcode and verify SDK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo xcodebuild -runFirstLaunch
+          xcodebuild -version
+          xcodebuild -showsdks
+          if ! xcodebuild -version -sdk iphoneos >/dev/null 2>&1; then
+            xcodebuild -downloadPlatform iOS
+          fi
+      - name: Compile original GlassHook for physical iPhone
+        shell: bash
+        run: |
+          set -euxo pipefail
+          xcodebuild -project glasshook/ios/GlassHook/GlassHook.xcodeproj \
+            -scheme GlassHook -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/GlassHookBuild" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" META_APP_ID="" CLIENT_TOKEN="" \
+            build 2>&1 | tee "$RUNNER_TEMP/glasshook-build.log"
+      - name: Package and validate unsigned IPA
+        shell: bash
+        run: |
+          set -euxo pipefail
+          APP="$RUNNER_TEMP/GlassHookBuild/Build/Products/Release-iphoneos/GlassHook.app"
+          test -d "$APP"
+          /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Info.plist"
+          EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Info.plist")
+          file "$APP/$EXECUTABLE"
+          lipo -verify_arch arm64 "$APP/$EXECUTABLE"
+          mkdir -p "$RUNNER_TEMP/glasshook-package/Payload" "$RUNNER_TEMP/glasshook-artifact"
+          ditto "$APP" "$RUNNER_TEMP/glasshook-package/Payload/GlassHook.app"
+          cd "$RUNNER_TEMP/glasshook-package"
+          ditto -c -k --sequesterRsrc --keepParent Payload "$RUNNER_TEMP/glasshook-artifact/GlassHook-unsigned.ipa"
+          unzip -t "$RUNNER_TEMP/glasshook-artifact/GlassHook-unsigned.ipa"
+          shasum -a 256 "$RUNNER_TEMP/glasshook-artifact/GlassHook-unsigned.ipa"
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: GlassHook-unsigned-IPA
+          path: ${{ runner.temp }}/glasshook-artifact/GlassHook-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: GlassHook-build-log
+          path: ${{ runner.temp }}/glasshook-build.log
+          if-no-files-found: ignore
+          retention-days: 7
